@@ -72,22 +72,38 @@ async function pickDirectory() {
   }
 }
 
+// 权限查询/申请加超时：Chrome 把授权状态重置成「待确认」时，权限气泡没被注意到的话
+// requestPermission 会一直挂着，页面看起来就是点了保存没反应
+function withTimeout(promise, ms) {
+  return Promise.race([
+    promise,
+    new Promise((resolve) => {
+      window.setTimeout(() => resolve('timeout'), ms);
+    }),
+  ]);
+}
+
 async function resolveDirectory() {
   const saved = await readSavedDirectory();
 
   if (saved) {
     const options = { mode: 'readwrite' };
-    const permission = await saved.queryPermission(options);
 
-    if (permission === 'granted') {
-      return saved;
-    }
+    try {
+      if ((await withTimeout(saved.queryPermission(options), 1000)) === 'granted') {
+        return saved;
+      }
 
-    if ((await saved.requestPermission(options)) === 'granted') {
-      return saved;
+      // 2 秒内没响应就换下一个方案：目录选择器需要用户手势，等太久会失效
+      if ((await withTimeout(saved.requestPermission(options), 1500)) === 'granted') {
+        return saved;
+      }
+    } catch (error) {
+      console.warn('目录授权失败，重新选择目录:', error);
     }
   }
 
+  // 拿不到授权（或超时）就直接让用户重新选一次目录，避免按钮卡在「正在保存…」
   return pickDirectory();
 }
 
@@ -145,6 +161,7 @@ function resolveBackgroundColor(card, fallback) {
 }
 
 // 二维码是 img 位图，导出前先确认都解码完成，否则可能画出空白
+// 图片已加载失败（complete 但 naturalWidth 为 0）或迟迟不响应时不能一直等，否则保存会卡死
 function waitForImages(card) {
   const images = Array.from(card.querySelectorAll('img'));
 
@@ -152,13 +169,16 @@ function waitForImages(card) {
     images.map(
       (image) =>
         new Promise((resolve) => {
-          if (image.complete && image.naturalWidth > 0) {
+          if (image.complete) {
             resolve();
             return;
           }
 
-          image.addEventListener('load', resolve, { once: true });
-          image.addEventListener('error', resolve, { once: true });
+          const done = () => resolve();
+
+          image.addEventListener('load', done, { once: true });
+          image.addEventListener('error', done, { once: true });
+          window.setTimeout(done, 2000);
         })
     )
   );
@@ -168,6 +188,8 @@ async function renderCardImage(card, backgroundColor) {
   const canvas = await html2canvas(card, {
     scale: 2,
     useCORS: true,
+    // 图片加载卡住时不至于无限等待
+    imageTimeout: 8000,
     backgroundColor: resolveBackgroundColor(card, backgroundColor),
   });
 
@@ -196,7 +218,8 @@ function downloadImage(blob, fileName) {
   document.body.appendChild(link);
   link.click();
   link.remove();
-  URL.revokeObjectURL(url);
+  // 立刻 revoke 会让部分浏览器（如 Safari）中断下载，延迟释放
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export async function saveCards(cards, template) {

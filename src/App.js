@@ -61,7 +61,16 @@ function App() {
       // 每次生成换一个随机起始取景框（步进 ≥1，保证与上一次不同），等渲染完再导出
       setBackdropSeed((seed) => seed + 1 + Math.floor(Math.random() * 15));
       await new Promise((resolve) => {
-        window.requestAnimationFrame(() => window.requestAnimationFrame(resolve));
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          resolve();
+        };
+
+        // 页面处于后台时 requestAnimationFrame 不会触发，加超时兜底，避免一直卡住
+        window.requestAnimationFrame(() => window.requestAnimationFrame(finish));
+        window.setTimeout(finish, 300);
       });
 
       const cards = document.querySelectorAll('.card');
